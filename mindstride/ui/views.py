@@ -443,11 +443,3 @@ def dashboard(data: Dataset, results: tuple[Evaluation, ...]) -> None:
     elif page == "Alert details":
         event = next(e for e in events if e.event_id == st.session_state.event)
         _details(next(r for r in results if r.patient_id == event.patient_id), event)
-    else:
-        st.header("Delivery")
-        with st.container(border=True):
-            st.subheader("Email delivery is disabled")
-            st.write("Open an alert in the Alert center to preview its email and inline evidence.")
-            st.button("Send email", disabled=True, icon=":material/mail:")
-        st.subheader("Delivery status and history")
-        st.caption("The dashboard is not connected to the delivery ledger.")

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from mindstride.ui.delivery import history
 from mindstride.ui.navigation import sidebar
 from mindstride.ui.views import dashboard
 
@@ -13,7 +14,9 @@ st.html(Path(__file__).parent / "mindstride/ui/style.css")
 data, results = sidebar()
 if st.session_state.error:
     st.error(st.session_state.error)
-if data is None:
+if st.session_state.page == "Delivery":
+    history(results)
+elif data is None:
     st.header("Load a workbook")
     st.write("Use the sidebar to choose the local sample or upload a fictional XLSX workbook.")
 else:
