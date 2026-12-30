@@ -1,0 +1,7 @@
+matplotlib==3.11.2
+openai==3.76.1
+openpyxl==3.1.5
+plotly==7.3.0
+pytest==9.2.0
+python-dotenv==1.2.5
+streamlit==1.69.0

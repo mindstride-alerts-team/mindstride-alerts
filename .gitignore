@@ -34,3 +34,18 @@ data/patients/
 
 # Local configuration
 *.local
+
+# Python and local runtime
+.venv*/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+runtime/
+*.db-*
+*.sqlite*-*
+.streamlit/secrets.toml
+*.xlsx
+*.xlsm
