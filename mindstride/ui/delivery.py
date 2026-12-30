@@ -29,6 +29,13 @@ def settings() -> Config | None:
     try:
         config = load_config()
         config.validate_smtp()
+        # Only the isolated Mailpit profile may use fictional .invalid addresses.
+        if config.smtp_host == "127.0.0.1":
+            if (config.smtp_port == "1025" and config.smtp_security.lower() == "ssl"
+                    and config.smtp_from.endswith("@mindstride.invalid")
+                    and config.test_email_recipient.endswith("@mindstride.invalid")):
+                return config
+            return None
         for value in (config.smtp_host, config.smtp_from, config.test_email_recipient):
             domain = value.rsplit("@", 1)[-1].strip().lower().rstrip(".")
             if domain == "invalid" or domain.endswith(".invalid"):

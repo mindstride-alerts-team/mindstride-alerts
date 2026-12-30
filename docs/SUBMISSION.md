@@ -31,6 +31,6 @@ ChatGPT assisted planning, coordination, architecture, review and documentation.
 
 ## Validation and limits
 
-The delivery build passed 208 automated tests. The sample produced eight events and nine rule hits across 69 check-ins. Six of ten patients had historical alerts. No latest visit triggered a rule. External services were mocked. Live AI output, SMTP acceptance and inbox receipt remain unverified.
+The delivery build passed 208 automated tests. The sample produced eight events and nine rule hits across 69 check-ins. Six of ten patients had historical alerts. No latest visit triggered a rule. Separate backend checks validated authenticated SMTP delivery to local Mailpit, inbox receipt, five inline charts rendered in Chrome and persistent duplicate protection. Dashboard-triggered SMTP, external SMTP delivery and live OpenAI generation remain unvalidated.
 
 Hackathon prototype. Not a medical device. It gives no medical advice and uses made-up data only.

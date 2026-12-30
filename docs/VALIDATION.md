@@ -51,7 +51,7 @@ The synthetic check-in backend validates a later observation for an existing pat
 ## Limits of the evidence
 
 - **AI** — Mocked responses exercise verification and fallback. A real OpenAI response still needs to be checked against every recorded fact.
-- **Email** — Live SMTP acceptance, actual test inbox receipt and inline chart rendering in a mail client remain unverified. A successful preview cannot demonstrate delivery.
+- **Email** — Separate backend checks validated authenticated SMTP delivery to local Mailpit, inbox receipt, five inline charts rendered in Chrome and persistent duplicate protection. Dashboard-triggered SMTP, external SMTP delivery and live OpenAI generation remain unvalidated.
 - **Persistence** — Duplicate prevention depends on retaining the same local ledger. History records the latest state per event, without a full attempt log.
 - **Interpretation** — A historical match describes one observation. The absence of a latest trigger cannot establish clinical safety.
 

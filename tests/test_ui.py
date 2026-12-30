@@ -718,3 +718,21 @@ def test_send_error_is_private(sample: Path, inbox: Mock, monkeypatch: pytest.Mo
     assert _send(app).disabled
     service.assert_called_once()
     inbox.send_message.assert_not_called()
+
+
+
+def test_mailpit_exception_is_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    local = replace(SMTP, smtp_host="127.0.0.1", smtp_port="1025", smtp_security="ssl",
+                    smtp_from="fixture@mindstride.invalid",
+                    test_email_recipient="inbox@mindstride.invalid")
+    monkeypatch.setattr(mail_ui, "load_config", lambda: local)
+    assert mail_ui.settings() == local
+    for change in (dict(smtp_host="smtp.example.test"), dict(smtp_port="587"),
+                   dict(smtp_security="starttls"), dict(smtp_security="plain"),
+                   dict(smtp_password=""), dict(smtp_username=""),
+                   dict(test_email_recipient="test@preview.invalid"),
+                   dict(test_email_recipient="external@example.test"),
+                   dict(smtp_from="sender@preview.invalid")):
+        config = replace(local, **change)
+        monkeypatch.setattr(mail_ui, "load_config", lambda: config)
+        assert mail_ui.settings() is None

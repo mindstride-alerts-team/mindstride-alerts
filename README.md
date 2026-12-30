@@ -35,11 +35,11 @@ Excel workbook → validation → personal baselines → deterministic rules →
 | **Alert details** | Request a summary, check its source and inspect the email body and inline charts. |
 | **Delivery** | Filter local SQLite records by status. Reopen evidence only when the event ID and recorded evidence both match. |
 
-Sending requires [SMTP configuration](docs/SETUP.md#email-settings), a current preview, confirmation of the dedicated test recipient and **Send test email**. No messages go out automatically. A persistent reservation protects against duplicate submission across reruns and workbook reloads.
+Sending requires [SMTP configuration](docs/SETUP.md#email-settings), a current preview, confirmation of the dedicated test recipient and **Send test email**. No messages go out automatically. A persistent reservation protects against duplicate submission across reruns and workbook reloads. The sole exception to the placeholder rule in Setup is isolated Mailpit on `127.0.0.1:1025` with authenticated implicit TLS, a trusted local certificate, both mailboxes under `mindstride.invalid` and a server restricted to the dedicated fictional recipient with no relay.
 
 ## What has been tested
 
-The delivery build passed **208 automated tests**, including the official workbook checks. External services were mocked. Live OpenAI responses, SMTP acceptance and inbox receipt remain unverified. The synthetic check-in backend supports validated additions in memory. The dashboard has no check-in entry form.
+The delivery build passed **208 automated tests**, including the official workbook checks. Separate backend checks validated authenticated SMTP delivery to local Mailpit, inbox receipt, five inline charts rendered in Chrome and persistent duplicate protection. Dashboard-triggered SMTP, external SMTP delivery and live OpenAI generation remain unvalidated. The synthetic check-in backend supports validated additions in memory. The dashboard has no check-in entry form.
 
 ## Documentation
 
