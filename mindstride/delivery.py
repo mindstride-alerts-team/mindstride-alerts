@@ -11,6 +11,7 @@ from html import escape
 
 from .config import Config, DISCLAIMER
 from .email_charts import render_charts
+from .evidence import evidence_fingerprint
 from .ledger import Ledger, message_id
 from .models import (
     AlertEvent, ChartContext, DeliveryRecord, DeliveryStatus, Measurement,
@@ -131,10 +132,11 @@ def send_event(event: AlertEvent, summary: SummaryResult, history: ChartContext,
     """
     _validate(event, history, config)
     key = event.event_id
-    record = ledger.register(key)
+    fingerprint = evidence_fingerprint(event, history)
+    record = ledger.register(key, fingerprint)
     if record.status not in (DeliveryStatus.PENDING, DeliveryStatus.FAILED):
         return record
     message = compose_email(event, summary, history, config)
-    if not ledger.claim(key):
+    if not ledger.claim(key, fingerprint):
         return ledger.get(key)
     return ledger.finish(key, _submit(message, config))
