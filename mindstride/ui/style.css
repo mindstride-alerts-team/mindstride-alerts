@@ -1,0 +1,50 @@
+/* Streamlit exposes st-key-* classes for keyed containers and controls. */
+.st-key-brand h1::before {
+  content: "";
+  display:inline-block;
+  vertical-align:middle;
+  width:1.4em; height:1.4em; margin-right:.38em;
+  background: #047857 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 17h6l3-6 4 13 4-17 3 10h6' stroke='white' stroke-width='2' fill='none' stroke-linejoin='round'/%3E%3C/svg%3E") center/95% no-repeat;
+  border-radius: .4em;
+}
+.st-key-hero {
+  padding: .9rem 1.35rem;
+  border-radius: 1rem;
+  background: linear-gradient(105deg, #10b9811a, #10b98106);
+  border: 1px solid #10b98133;
+}
+.st-key-hero h2 {padding:0}
+.st-key-rows button, .st-key-recent button, .st-key-timeline button,
+.st-key-rules button, .st-key-events button {
+  justify-content:flex-start !important;
+  text-align:left !important;
+  padding:.62rem .95rem;
+  background:color-mix(in srgb, currentColor 2%, transparent);
+}
+:is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events,.st-key-rules) button::after {
+  content:"›"; margin-left:auto; font-size:1.25rem; line-height:1; opacity:.7;
+}
+:is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events) button strong {
+  display:inline-block; min-width:clamp(5rem,12vw,12rem);
+}
+:is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events) button em {
+  display:inline-block; min-width:clamp(9rem,17vw,18rem); font-style:normal;
+}
+.st-key-kpis button {min-height:6rem; justify-content:flex-start !important; text-align:left !important; padding:.65rem 1rem}
+.st-key-kpis button strong {display:block; font-size:1.75rem; line-height:1.15}
+.st-key-kpis button {background:linear-gradient(135deg,#10b9810b,transparent)}
+button:enabled:hover {border-color:#10b981; box-shadow:0 2px 8px #04785719}
+button:focus-visible {outline:3px solid #10b981 !important; outline-offset:3px}
+.st-key-cards {gap:.55rem}
+.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events,.st-key-rules {gap:.38rem}
+
+:is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events,.st-key-rules) button p {
+  text-align:left;
+}
+:is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events,.st-key-rules,.st-key-kpis) button div {
+  justify-content:flex-start;
+}
+@media (min-width: 1100px) {
+  :is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events) button strong {min-width:17vw}
+  :is(.st-key-rows,.st-key-recent,.st-key-timeline,.st-key-events) button em {min-width:21vw}
+}

@@ -125,3 +125,29 @@ def trend(metric: str, visits: tuple[CheckIn, ...], base: Baseline | None,
     fig.update_yaxes(range=[low - pad, high + pad], dtick=1 if metric == "Mood" else None,
                      title_text="Hours" if metric == "Sleep" else "Points")
     return fig
+
+
+def combined(visits: tuple[CheckIn, ...], base: Baseline | None,
+             events: tuple[AlertEvent, ...], metrics: tuple[str, ...] = METRICS,
+             dark: bool = False) -> go.Figure:
+    """Stack the same evidence traces on linked dates and independent scales."""
+    from plotly.subplots import make_subplots
+
+    fig = make_subplots(rows=len(metrics), cols=1, shared_xaxes=True,
+                        vertical_spacing=.09, subplot_titles=metrics)
+    _style(fig, dark, 215 * len(metrics) + 45)
+    fig.update_layout(margin_t=40)
+    for row, metric in enumerate(metrics, 1):
+        panel = trend(metric, visits, base, events, dark, large=True)
+        for trace in panel.data:
+            fig.add_trace(trace, row=row, col=1)
+        for shape in panel.layout.shapes:
+            props = shape.to_plotly_json()
+            # Preserve panel-relative shading and vertical lines on each subplot.
+            suffix = str(row) if row > 1 else ""
+            props["xref"] = "x" + suffix
+            props["yref"] = "y" + suffix + (" domain" if shape.yref == "y domain" else "")
+            fig.add_shape(**props)
+        fig.update_yaxes(panel.layout.yaxis.to_plotly_json(), row=row, col=1)
+        fig.update_xaxes(panel.layout.xaxis.to_plotly_json(), row=row, col=1)
+    return fig

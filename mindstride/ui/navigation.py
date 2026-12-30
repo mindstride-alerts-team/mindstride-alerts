@@ -18,7 +18,19 @@ PAGES = {"Overview": "space_dashboard", "Patients": "group",
 
 def go(page: str, **selection: str) -> None:
     """Change screen before rendering, keeping directory preferences separate."""
-    st.session_state.update(page=page, **selection)
+    state = st.session_state
+    if page in PAGES and not selection:
+        state.routes = []
+    else:
+        route = {k: state[k] for k in ("page", "event", "patient", "metric") if k in state}
+        state.routes = [*state.get("routes", []), route]
+    state.update(page=page, **selection)
+
+
+def back() -> None:
+    """Restore the calling screen, including its selected event or patient."""
+    state = st.session_state
+    state.update(state.routes.pop())
 
 
 def replace_dataset(source: Path | BinaryIO | None, label: str) -> None:
@@ -58,9 +70,12 @@ def sidebar() -> tuple[Dataset | None, tuple[Evaluation, ...]]:
     if "dataset" not in state:
         replace_dataset(LOCAL, "Local workbook")
     with st.sidebar:
-        st.title("Mindstride Alerts")
+        with st.container(key="brand"):
+            st.title("Mindstride Alerts")
         st.caption("FICTIONAL DATA   /   PROTOTYPE")
-        active = "Patients" if state.page in ("Patient", "Trend") else state.page
+        active = "Patients" if state.page in ("Patient", "Trend", "Combined") else state.page
+        if active == "Alert details":
+            active = "Alert center"
         for page, icon in PAGES.items():
             st.button(page, icon=f":material/{icon}:", width="stretch", key=f"nav-{page}",
                       type="primary" if active == page else "tertiary",

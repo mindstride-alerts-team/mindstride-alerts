@@ -11,8 +11,8 @@ from streamlit.testing.v1 import AppTest
 from mindstride.engine import chart_context, evaluate
 from mindstride.models import CheckIn, Dataset, Patient
 from mindstride.ui import navigation
-from mindstride.ui.charts import activity, trend
-from mindstride.ui.views import FILTERS, filtered, statistics
+from mindstride.ui.charts import activity, combined, trend
+from mindstride.ui.views import FILTERS, filtered, history_rows, statistics
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -84,7 +84,7 @@ def test_offline_navigation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> No
     for target in ("mindstride.summaries.OpenAI", "smtplib.SMTP", "smtplib.SMTP_SSL"):
         monkeypatch.setattr(target, network)
     app = AppTest.from_file(APP).run(timeout=10)
-    assert not app.exception and [m.value for m in app.metric] == ["3", "2", "0", "2"]
+    assert not app.exception and [app.button(key=f"kpi-{i}").label.split("**")[1] for i in range(4)] == ["3", "2", "0", "2"]
     app.button(key="nav-Patients").click().run()
     app.text_input[0].input("a").run()
     app.selectbox[0].select(FILTERS[1]).run()
@@ -92,7 +92,7 @@ def test_offline_navigation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert not app.text_input and app.header[0].value == "Patient A"
     assert "Context A" in [t.value for t in app.text]
     assert "Context B" not in [t.value for t in app.text]
-    next(b for b in app.button if b.label == "Explore pain").click().run()
+    app.button(key="explore-Pain").click().run()
     assert app.header[0].value == "Pain detail"
     app.radio(key="switch-Pain").set_value("Sleep").run()
     assert app.header[0].value == "Sleep detail"
@@ -100,7 +100,9 @@ def test_offline_navigation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> No
     next(b for b in app.button if b.label == "Back to patients").click().run()
     assert app.text_input[0].value == "a" and app.selectbox[0].value == FILTERS[1]
     app.button(key="nav-Alert center").click().run()
+    next(b for b in app.button if "Mood + Sleep" in b.label).click().run()
     assert any("2026-01-04" in x.value and "2026-01-06" in x.value for x in app.caption)
+    app.button(key="back").click().run()
     next(b for b in app.button if "Emergency" in b.label).click().run()
     assert any("unavailable" in x.value for x in app.caption)
     app.button(key="nav-Delivery").click().run()
@@ -126,7 +128,7 @@ def test_replacement_clears_stale_event(sample: Path) -> None:
     app = AppTest.from_file(APP).run()
     app.radio(key="source").set_value("Upload").run()
     app.file_uploader[0].upload("fixture.xlsx", sample.read_bytes()).run()
-    assert not app.exception and app.metric[0].value == "3"
+    assert not app.exception and "**3**" in app.button(key="kpi-0").label
     app.button(key="nav-Alert center").click().run()
     next(b for b in app.button if "Emergency" in b.label).click().run()
     assert "event" in app.session_state
@@ -134,7 +136,7 @@ def test_replacement_clears_stale_event(sample: Path) -> None:
     assert app.error and not app.exception and app.session_state["results"] == ()
     assert "event" not in app.session_state
     app.radio(key="source").set_value("Local").run()
-    assert not app.error and app.metric[0].value == "3"
+    assert not app.error and "**3**" in app.button(key="kpi-0").label
 
 
 def test_extreme_threshold_and_missing_baseline() -> None:
@@ -150,3 +152,104 @@ def test_extreme_threshold_and_missing_baseline() -> None:
     assert not any(s.name for s in mood.layout.shapes)
     sleep = trend("Sleep", visits, result.baseline, result.events)
     assert sleep.layout.yaxis.range[1] > 22
+
+
+def test_shared_dates_independent_scales(sample: Path) -> None:
+    result = evaluate(navigation.load_workbook_data(sample))[0]
+    visits = tuple(v for v, _ in result.outcomes)
+    fig = combined(visits, result.baseline, result.events)
+    assert fig.layout.xaxis.matches == fig.layout.xaxis2.matches == "x3"
+    axes = (fig.layout.yaxis, fig.layout.yaxis2, fig.layout.yaxis3)
+    assert len({axis.range for axis in axes}) == 3
+    assert [axis.title.text for axis in axes] == ["Points", "Points", "Hours"]
+    assert {s.yref for s in fig.layout.shapes if s.type == "rect"} == {
+        "y domain", "y2 domain", "y3 domain"
+    }
+    assert len([s for s in fig.layout.shapes if s.name == "Threshold"]) == 3
+    assert [t.yaxis for t in fig.data if t.name == "Alert trigger"] == ["y", "y3"]
+    assert next(t for t in fig.data if t.name == "Sleep support").x == (date(2026, 1, 4),)
+    assert all(t.y[4] is None and not t.connectgaps for t in fig.data if t.mode == "lines+markers")
+
+
+def test_history_and_patient_routes(sample: Path) -> None:
+    result = evaluate(navigation.load_workbook_data(sample))[0]
+    rows = history_rows(result)
+    assert rows[1]["Mood"] == "Missing" and rows[3]["Pain"] == "Missing"
+    assert rows[4]["Triggered rules"] == "Mood + Sleep"
+    assert len(rows) == 6 and "2026-01-05" not in [r["Date"] for r in rows]
+    app = AppTest.from_file(APP).run()
+    app.button(key="kpi-1").click().run()
+    assert app.selectbox[0].value == FILTERS[1]
+    app.button(key="patient-A").click().run()
+    assert app.dataframe and any(x.value == "Check-in history" for x in app.subheader)
+    next(b for b in app.button if b.label == "Combined trends").click().run()
+    assert app.header[0].value == "Combined trends" and not app.exception
+    app.button(key="back").click().run()
+    next(b for b in app.button if (b.key or "").startswith("timeline")).click().run()
+    assert app.header[0].value.startswith("Alert details")
+    for title in ("Patient A", "Patients", "Overview"):
+        app.button(key="back").click().run()
+        assert app.header[0].value == title
+    app.button(key="kpi-2").click().run()
+    assert not any(b.key and b.key.startswith("patient-") for b in app.button)
+
+
+def test_event_filters_and_nested_back(sample: Path) -> None:
+    app = AppTest.from_file(APP).run()
+    app.button(key="rule-Sleep").click().run()
+    assert app.selectbox(key="event-rule").value == "Sleep"
+    app.selectbox(key="event-rule").select("All rules").run()
+    app.selectbox(key="order").select("Emergency first").run()
+    assert "Emergency" in next(b.label for b in app.button if (b.key or "").startswith("events"))
+    app.text_input(key="event-query").input("mood").run()
+    next(b for b in app.button if "Mood + Sleep" in b.label).click().run()
+    assert any(h.value == "Why this alert was triggered" for h in app.subheader)
+    assert len(app.metric) == 6
+    assert any("2026-01-05" in c.value for c in app.caption)
+    app.button(key="event-patient").click().run()
+    assert app.header[0].value == "Patient A"
+    app.button(key="back").click().run()
+    assert app.header[0].value.startswith("Alert details")
+    app.button(key="back").click().run()
+    assert app.text_input(key="event-query").value == "mood"
+    assert app.selectbox(key="order").value == "Emergency first"
+    app.button(key="back").click().run()
+    next(b for b in app.button if (b.key or "").startswith("recent")).click().run()
+    app.button(key="back").click().run()
+    assert app.header[0].value == "Overview"
+
+
+@pytest.mark.skipif(not navigation.LOCAL.exists(), reason="Local workbook unavailable")
+def test_official_details() -> None:
+    data = navigation.load_workbook_data(navigation.LOCAL)
+    results = evaluate(data)
+    assert statistics(results) == (10, 6, 0, 8)
+    assert len(data.checkins) == 69 and len(filtered(results, "", FILTERS[2])) == 4
+    assert sum(len(e.hits) for r in results for e in r.events) == 9
+    app = AppTest.from_file(APP).run(timeout=10)
+    app.button(key="nav-Alert center").click().run()
+    for patient, day in [("P005", 5), ("P008", 6), ("P010", 2)]:
+        result = next(r for r in results if r.patient_id == patient)
+        event = next(e for e in result.events if e.date.day == day)
+        app.button(key="events" + event.event_id).click().run()
+        assert not app.exception
+        captions = " ".join(c.value for c in app.caption)
+        if patient == "P005":
+            assert len(app.metric) == 6 and app.radio[0].options == ["Together", "Mood", "Sleep"]
+            assert "2026-12-06" not in captions
+        elif patient == "P008":
+            assert all(f"2026-12-0{n}" in captions for n in (4, 5, 6))
+        else:
+            assert event.checkin.symptoms in [t.value for t in app.text]
+            assert "fainted" in app.error[0].value and "baseline unavailable" in captions
+            assert not app.metric
+        app.button(key="back").click().run()
+
+
+def test_history_decimal_and_zero() -> None:
+    from fractions import Fraction as F
+
+    visit = CheckIn("X1", "X", date(2026, 1, 1), None, F(0), F(15, 2))
+    result, = evaluate(Dataset((Patient("X"),), (visit,)))
+    row, = history_rows(result)
+    assert (row["Mood"], row["Pain"], row["Sleep"]) == ("Missing", "0 / 10", "7.5 h")
