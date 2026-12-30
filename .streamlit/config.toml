@@ -1,0 +1,26 @@
+[client]
+toolbarMode = "viewer"
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+baseRadius = "0.65rem"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#047857"
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0F172A"
+borderColor = "#DCE4EC"
+greenBackgroundColor = "#ECFDF5"
+
+[theme.dark]
+primaryColor = "#34D399"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#142033"
+textColor = "#F1F5F9"
+borderColor = "#334155"
