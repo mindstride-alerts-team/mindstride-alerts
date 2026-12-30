@@ -1,15 +1,16 @@
 # Mindstride Alerts
 
-Mindstride Alerts is a local hackathon prototype for reviewing fictional daily
-check-ins. The dashboard explains deterministic alerts against personal baselines.
-AI summaries and email delivery are not connected to the dashboard.
+**Detect changes. Understand evidence. Keep care teams informed.**
 
-Hackathon prototype. Not a medical device. It gives no medical advice and uses made-up data only.
+> **Quick evaluation** · Follow one combined alert from the workbook to a chart-backed email preview without service credentials.
 
-## Run locally
+A care team reviewing daily check-ins needs to see what changed for each person. Mindstride Alerts compares fictional patients with their own usual mood, pain and sleep. Open a historical alert to trace each decision back to the observations that triggered it.
 
-Use Python 3.11 or newer. The scaffold was tested with Python 3.15.3.
-From the repository root on macOS or Linux, run the following commands.
+**Deterministic rules decide when to flag a check-in.** AI can help communicate the evidence. You can inspect every decision without an API key.
+
+## Quick start
+
+From the repository root on macOS or Linux, use Python 3.11 or newer. The reviewed environment used Python 3.15.3.
 
 ```sh
 python3 -m venv .venv
@@ -18,44 +19,41 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-Stop the server with Ctrl+C. Run the offline checks in the active environment.
+Choose **Upload** in the sidebar and select the organizer's Excel workbook. For automatic loading, place it at `data/Project 5 sample data.xlsx` before launch. The workbook is distributed separately.
 
-```sh
-python -m pytest -q
-python -m compileall -q mindstride app.py
-```
+**Try one event.** Open **Alert center**, search for **P005** and select December 5. Compare Mood and Sleep together. Choose **Generate summary**, then **Preview email**. With no credentials, the app builds a labeled factual summary locally and shows the message with two inline charts.
 
-## Optional configuration
+## How it works
 
-The startup screen and tests need no credentials. For future integrations,
-copy `.env.example` to `.env` locally. Process variables override file values.
+Excel workbook → validation → personal baselines → deterministic rules → alert evidence → verified AI summary or factual fallback → email preview → explicit test-inbox confirmation → delivery status
 
-- Set `OPENAI_API_KEY` and `OPENAI_MODEL` for AI validation.
-- Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
-  `SMTP_SECURITY` (ssl or starttls), `SMTP_FROM` and a single
-  `TEST_EMAIL_RECIPIENT` for email validation. Use dedicated test accounts only.
+| Where to look | What you can check |
+| --- | --- |
+| **Overview** | Compare patients with historical alerts against those whose latest check-in triggered a rule. Switch between event and rule counts. |
+| **Patients** | Search the directory, inspect raw check-ins and zoom into mood, pain and sleep trends. Gaps distinguish missed days from missing measurements. |
+| **Alert center** | Filter historical events, inspect emergency phrase matches and compare combined rule evidence through the event date. |
+| **Alert details** | Request a summary, check its source and inspect the email body and inline charts. |
+| **Delivery** | Filter local SQLite records by status. Reopen evidence only when the event ID and recorded evidence both match. |
 
-Keep secrets out of Git. Only use fictional data. Place the official workbook
-locally in `data/` when available. Distribution permission is unconfirmed.
+Sending requires [SMTP configuration](docs/SETUP.md#email-settings), a current preview, confirmation of the dedicated test recipient and **Send test email**. No messages go out automatically. A persistent reservation protects against duplicate submission across reruns and workbook reloads.
 
-## Dashboard
+## What has been tested
 
-The local sample loads automatically from `data/Project 5 sample data.xlsx`.
-Alternatively select **Upload** in the sidebar and choose a fictional XLSX
-with the same four sheets and ordered source headers. Replacing the workbook
-clears the previous patient and event selections, even if the new file fails.
-The official regression tests skip when the sample is absent.
+The delivery build passed **208 automated tests**, including the official workbook checks. External services were mocked. Live OpenAI responses, SMTP acceptance and inbox receipt remain unverified. The synthetic check-in backend supports validated additions in memory. The dashboard has no check-in entry form.
 
-- **Overview** separates historical alerts from latest check-in triggers.
-  Switch between events and rule hits to count combined alerts differently.
-- **Patients** supports ID search and history filters. Open a patient and use
-  **Explore** to zoom, switch metrics and inspect a dated visit. Double-click
-  the chart to reset zoom. Shading marks the first three actual visits.
-- **Alert center** shows the selected event's evidence only through its date.
-  Open full patient history separately to see subsequent observations.
-- **Delivery** is disabled pending integration. No credentials are needed.
+## Documentation
 
-Use the top-right menu to select Light or Dark. Streamlit can start in System
-mode and follow the device preference. The configured base is light.
-A missing value is unavailable. Absence of a trigger does not establish recovery.
-See [vision](docs/VISION.md) and [architecture](docs/ARCHITECTURE.md).
+- **Judges** · [One-page submission](docs/SUBMISSION.md) · [Printable PDF](docs/SUBMISSION.pdf)
+- **Operators** · [User guide](docs/USER_GUIDE.md) · [Setup and configuration](docs/SETUP.md)
+- **Reviewers** · [AI and third-party disclosure](docs/AI_DISCLOSURE.md) · [Validation and limitations](docs/VALIDATION.md)
+- **Design references** · [Vision](docs/VISION.md) · [Architecture](docs/ARCHITECTURE.md) describe intended scope, including work still awaiting integration.
+
+## Demo
+
+**Video pending.** The final demonstration link will be added after release validation.
+
+## Safety and limitations
+
+Hackathon prototype. Not a medical device. It gives no medical advice and uses made-up data only.
+
+A historical match says what was recorded on that date. A check-in without a trigger cannot establish recovery. Review the evidence before relying on a summary.
