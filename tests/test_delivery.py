@@ -2,8 +2,10 @@
 
 import re
 import smtplib
+import sqlite3
 import ssl
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import date
 from email import policy
@@ -17,7 +19,8 @@ import pytest
 
 from mindstride.config import Config, DISCLAIMER
 from mindstride.delivery import compose_email, send_event
-from mindstride.ledger import Ledger
+from mindstride.evidence import evidence_fingerprint
+from mindstride.ledger import EvidenceMismatchError, Ledger, UnverifiableEvidenceError
 from mindstride.models import (
     AlertEvent, ChartContext, CheckIn, DeliveryStatus as Status, RuleCode, RuleHit,
     SummaryResult, SummarySource,
@@ -34,6 +37,7 @@ MOOD = RuleHit(RuleCode.MOOD, (B,), F(2), F(4), F(2), F(2))
 SLEEP = RuleHit(RuleCode.SLEEP, (A, B), F(3), F(7), F(4), F("2.5"))
 EVENT = AlertEvent(B, (MOOD, SLEEP))
 CTX = ChartContext(EVENT, (A, B))
+FINGERPRINT = evidence_fingerprint(EVENT, CTX)
 
 
 def _emergency(visit: CheckIn) -> ChartContext:
@@ -44,6 +48,7 @@ def _emergency(visit: CheckIn) -> ChartContext:
 @pytest.fixture(autouse=True)
 def smtp(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Intercept both SMTP constructors before any code can connect."""
+    monkeypatch.setattr("mindstride.summaries.OpenAI", Mock(side_effect=AssertionError("Unexpected AI")))
     transport = Mock()
     monkeypatch.setattr(smtplib, "SMTP_SSL", transport.ssl)
     monkeypatch.setattr(smtplib, "SMTP", transport.start)
@@ -123,7 +128,7 @@ def test_send_once(security: str, smtp: Mock, ledger: Ledger) -> None:
         assert message["Message-ID"] == ledger.get(EVENT.event_id).message_id
         return {}
 
-    pending = ledger.register(EVENT.event_id)
+    pending = ledger.register(EVENT.event_id, FINGERPRINT)
     assert pending.message_id == compose_email(EVENT, AI, CTX, config)["Message-ID"]
     smtp.client.send_message.side_effect = accepted
     sent = send_event(EVENT, AI, CTX, config, ledger)
@@ -168,12 +173,12 @@ def test_failure(stage: str, error: Exception, status: Status, smtp: Mock, ledge
 
 def test_claim_and_recovery(ledger: Ledger, smtp: Mock) -> None:
     key = EVENT.event_id
-    pending = ledger.register(key)
+    pending = ledger.register(key, FINGERPRINT)
     assert pending.status == Status.PENDING
-    assert ledger.register(key) == pending
+    assert ledger.register(key, FINGERPRINT) == pending
 
     def claim(_: int) -> bool:
-        return Ledger(ledger.path).claim(key)
+        return Ledger(ledger.path).claim(key, FINGERPRINT)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert sum(pool.map(claim, range(12))) == 1
@@ -185,8 +190,58 @@ def test_claim_and_recovery(ledger: Ledger, smtp: Mock) -> None:
 
 
 def test_pre_registered_message(ledger: Ledger, smtp: Mock) -> None:
-    pending = ledger.register(EVENT.event_id)
+    pending = ledger.register(EVENT.event_id, FINGERPRINT)
     sent = send_event(EVENT, AI, CTX, SMTP, ledger)
     actual = smtp.client.send_message.call_args.args[0]["Message-ID"]
     assert pending.message_id == actual == sent.message_id
     assert sent.status == Status.SENT
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_incompatible_sent_blocks_composition(ledger: Ledger, smtp: Mock,
+                                             monkeypatch: pytest.MonkeyPatch, legacy: bool) -> None:
+    sent = send_event(EVENT, AI, CTX, SMTP, ledger)
+    assert sent.status == Status.SENT
+    assert sent.evidence_fingerprint == FINGERPRINT
+    smtp.reset_mock()
+    compose = Mock(side_effect=AssertionError("Unexpected composition"))
+    monkeypatch.setattr("mindstride.delivery.compose_email", compose)
+    if legacy:
+        with closing(sqlite3.connect(ledger.path)) as db, db:
+            db.execute("UPDATE deliveries SET evidence_fingerprint=NULL WHERE event_id=?",
+                       (EVENT.event_id,))
+        with pytest.raises(UnverifiableEvidenceError):
+            send_event(EVENT, LOCAL, CTX, SMTP, ledger)
+        assert ledger.get(EVENT.event_id) == replace(sent, evidence_fingerprint=None)
+    else:
+        earlier = replace(A, checkin_id="early", date=date(2026, 1, 1))
+        history = ChartContext(EVENT, (earlier, A, B))
+        changed = _emergency(replace(B, symptoms="fainted"))
+        for ctx in (history, changed):
+            assert ctx.event.event_id == EVENT.event_id
+            with pytest.raises(EvidenceMismatchError):
+                send_event(ctx.event, LOCAL, ctx, SMTP, ledger)
+        assert ledger.get(EVENT.event_id) == sent
+    compose.assert_not_called()
+    assert not smtp.mock_calls
+
+
+def test_changed_transport_and_summary_keep_identity(ledger: Ledger, smtp: Mock) -> None:
+    record = send_event(EVENT, LOCAL, CTX, SMTP, ledger)
+    assert record.evidence_fingerprint == FINGERPRINT
+    alternative = replace(SMTP, smtp_security="ssl", smtp_port="465")
+    assert send_event(EVENT, AI, CTX, alternative, ledger) == record
+    assert smtp.client.send_message.call_count == 1
+
+
+def test_changed_pending_blocks_submission(ledger: Ledger, smtp: Mock,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    record = ledger.register(EVENT.event_id, FINGERPRINT)
+    compose = Mock(side_effect=AssertionError("Unexpected composition"))
+    monkeypatch.setattr("mindstride.delivery.compose_email", compose)
+    changed = _emergency(replace(B, symptoms="fainted"))
+    with pytest.raises(EvidenceMismatchError):
+        send_event(changed.event, AI, changed, SMTP, ledger)
+    assert ledger.get(EVENT.event_id) == record
+    compose.assert_not_called()
+    assert not smtp.mock_calls
