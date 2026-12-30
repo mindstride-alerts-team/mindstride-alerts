@@ -216,3 +216,4 @@ class DeliveryRecord:
     updated_at: datetime
     sanitized_error: str | None = None
     message_id: str | None = None
+    evidence_fingerprint: str | None = None
