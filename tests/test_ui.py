@@ -1,20 +1,36 @@
 """Offline navigation, dashboard and event-cutoff checks."""
 
+from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
+import sqlite3
+from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from openpyxl import Workbook
+from openai import OpenAIError
+from openpyxl import Workbook, load_workbook
 from streamlit.testing.v1 import AppTest
 
+from mindstride import delivery, summaries
+from mindstride.config import DISCLAIMER, Config
 from mindstride.engine import chart_context, evaluate
-from mindstride.models import CheckIn, Dataset, Patient
-from mindstride.ui import navigation
+from mindstride.models import AlertEvent, CheckIn, Dataset, Patient, SummaryResult, SummarySource
+from mindstride.ui import delivery as mail_ui, navigation
+from mindstride.ledger import Ledger
+from mindstride.evidence import evidence_fingerprint
+from mindstride.models import DeliveryStatus
 from mindstride.ui.charts import activity, combined, trend
 from mindstride.ui.views import FILTERS, filtered, history_rows, statistics
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
+
+
+@pytest.fixture(autouse=True)
+def isolate_delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mail_ui, "LEDGER_PATH", tmp_path / "ledger.db")
+    monkeypatch.setattr(mail_ui, "load_config", Config)
 
 
 @pytest.fixture
@@ -106,7 +122,8 @@ def test_offline_navigation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> No
     next(b for b in app.button if "Emergency" in b.label).click().run()
     assert any("unavailable" in x.value for x in app.caption)
     app.button(key="nav-Delivery").click().run()
-    assert next(b for b in app.button if b.label == "Send email").disabled
+    assert any("No delivery attempts" in i.value for i in app.info)
+    assert not any("Send" in b.label for b in app.button)
     app.radio(key="source").set_value("Upload").run()
     assert app.session_state["results"] == () and "patient" not in app.session_state
     assert "event" not in app.session_state and not app.exception
@@ -253,3 +270,469 @@ def test_history_decimal_and_zero() -> None:
     result, = evaluate(Dataset((Patient("X"),), (visit,)))
     row, = history_rows(result)
     assert (row["Mood"], row["Pain"], row["Sleep"]) == ("Missing", "0 / 10", "7.5 h")
+
+
+def _open_alert(app: AppTest, event: AlertEvent) -> None:
+    app.button(key="nav-Alert center").click().run()
+    app.button(key="events" + event.event_id).click().run()
+    assert not app.exception and any(s.value == "Alert summary" for s in app.subheader)
+
+
+def _generate(app: AppTest, event: AlertEvent) -> None:
+    app.button(key="summary-" + event.event_id).click().run()
+    assert not app.exception
+
+
+def test_explicit_summary_and_regeneration(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    assert [h.code.value for h in event.hits] == ["MOOD", "SLEEP"]
+    verified = SummaryResult("Synthetic verified fixture", SummarySource.VERIFIED_AI, True)
+    fallback = SummaryResult("Synthetic local fixture", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(side_effect=[verified, fallback])
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    app.run()
+    service.assert_not_called()
+    assert app.button(key="summary-" + event.event_id).label == "Generate summary"
+    _generate(app, event)
+    service.assert_called_once_with(event)
+    assert verified.text in [t.value for t in app.text]
+    assert any("Verified AI summary" in m.value for m in app.markdown)
+    app.run()
+    app.button(key="event-patient").click().run()
+    app.button(key="back").click().run()
+    assert verified.text in [t.value for t in app.text]
+    service.assert_called_once_with(event)
+    assert app.button(key="summary-" + event.event_id).label == "Regenerate summary"
+    _generate(app, event)
+    assert service.call_count == 2
+    assert fallback.text in [t.value for t in app.text]
+    assert verified.text not in [t.value for t in app.text]
+    assert not any("Verified AI summary" in m.value for m in app.markdown)
+    assert any("Deterministic factual fallback" in m.value for m in app.markdown)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_summary_backend_fallback(sample: Path, monkeypatch: pytest.MonkeyPatch,
+                                  configured: bool) -> None:
+    settings = Config("synthetic", "fixture") if configured else Config()
+    monkeypatch.setattr(summaries, "load_config", lambda: settings)
+    client = Mock(side_effect=OpenAIError("private diagnostic"))
+    monkeypatch.setattr(summaries, "OpenAI", client)
+    event = evaluate(navigation.load_workbook_data(sample))[1].events[0]
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    client.assert_not_called()
+    _generate(app, event)
+    assert client.call_count == int(configured)
+    assert any("Deterministic factual fallback" in m.value for m in app.markdown)
+    assert any("built locally" in c.value for c in app.caption)
+    assert any("fainted" in t.value and "baseline" not in t.value for t in app.text)
+    assert "private diagnostic" not in str(app.main)
+
+
+def test_summary_isolation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    book = load_workbook(sample)
+    book["Check-ins"].append(["A", date(2026, 1, 8), 4, 9, 7])
+    book.save(sample)
+    book.close()
+    a, b, _ = evaluate(navigation.load_workbook_data(sample))
+    first, later = a.events
+    result = SummaryResult("First event only", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(return_value=result)
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, first)
+    _generate(app, first)
+    for other in (later, b.events[0]):
+        _open_alert(app, other)
+        assert result.text not in [t.value for t in app.text]
+        assert app.button(key="summary-" + other.event_id).label == "Generate summary"
+    _open_alert(app, first)
+    assert result.text in [t.value for t in app.text]
+    service.assert_called_once_with(first)
+
+
+def test_summary_replacement(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    result = SummaryResult("Previous workbook", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(return_value=result)
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    app.radio(key="source").set_value("Upload").run()
+    app.file_uploader[0].upload("one.xlsx", sample.read_bytes()).run()
+    for name, contents in [("two.xlsx", sample.read_bytes()), ("bad.xlsx", b"invalid")]:
+        _open_alert(app, event)
+        assert result.text not in [t.value for t in app.text]
+        _generate(app, event)
+        assert result.text in [t.value for t in app.text]
+        app.file_uploader[0].upload(name, contents).run()
+        assert "alert_summaries" not in app.session_state
+        assert "summary_request" not in app.session_state
+    assert app.error and service.call_count == 2
+
+
+def test_summary_unavailable(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = Mock(side_effect=RuntimeError("private diagnostic"))
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    assert "Summary unavailable" in app.error[0].value
+    assert "private diagnostic" not in str(app.main)
+    app.run()
+    service.assert_called_once_with(event)
+
+
+@pytest.fixture
+def offline_preview(monkeypatch: pytest.MonkeyPatch) -> Iterator[Mock]:
+    """Run actual composition with credentials absent and transport boundaries blocked."""
+    forbidden = Mock(side_effect=AssertionError("Unexpected external service or ledger access"))
+    for target in ("mindstride.summaries.OpenAI", "smtplib.SMTP", "smtplib.SMTP_SSL",
+                   "mindstride.delivery.send_event", "mindstride.ledger.Ledger.__init__",
+                   "mindstride.ledger.sqlite3.connect", "mindstride.config.dotenv_values"):
+        monkeypatch.setattr(target, forbidden)
+    monkeypatch.setattr(summaries, "load_config", Config)
+    messages = []
+    compose = delivery.compose_email
+
+    def record(*args) -> EmailMessage:
+        message = compose(*args)
+        messages.append(message)
+        return message
+
+    spy = Mock(side_effect=record)
+    spy.messages = messages
+    monkeypatch.setattr(delivery, "compose_email", spy)
+    yield spy
+    forbidden.assert_not_called()
+
+
+def _preview(app: AppTest, event: AlertEvent) -> None:
+    app.button(key="email-" + event.event_id).click().run(timeout=15)
+    assert not app.exception
+
+
+def test_email_mime_and_persistence(sample: Path, offline_preview: Mock,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    result = evaluate(navigation.load_workbook_data(sample))[0]
+    event = result.events[0]
+    renderer = Mock(wraps=delivery.render_charts)
+    monkeypatch.setattr(delivery, "render_charts", renderer)
+    generator = Mock(wraps=summaries.generate_summary)
+    monkeypatch.setattr(summaries, "generate_summary", generator)
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    assert app.button(key="email-" + event.event_id).disabled
+    _generate(app, event)
+    summary = app.session_state["alert_summaries"][event]
+    offline_preview.assert_not_called()
+    _preview(app, event)
+    context = chart_context(result, event)
+    assert offline_preview.call_args.args[:3] == (event, summary, context)
+    assert context.history[-1] == event.checkin
+    message, = offline_preview.messages
+    texts = [t.value for t in app.text]
+    assert str(message["Subject"]) in texts and str(message["To"]) == "test@preview.invalid"
+    assert str(message["To"]) in texts
+    body = message.get_body(("plain",)).get_content()
+    assert body.strip() in [t.strip() for t in texts]
+    assert DISCLAIMER in body and "Deterministic factual fallback" in body
+    html = message.get_body(("html",)).get_content()
+    assert app.code[0].value.strip() == html.strip()
+    images = app.session_state["email_previews"][event].images
+    assert [name for name, _ in images] == ["mood.png", "sleep.png"]
+    parts = [p for p in message.walk() if p.get_content_type() == "image/png"]
+    assert len(parts) == 2
+    for part, (_, data) in zip(parts, images):
+        assert f'cid:{part["Content-ID"].strip("<>")}' in html
+        assert data == part.get_payload(decode=True) and data.startswith(b"\x89PNG")
+    app.run()
+    app.button(key="event-patient").click().run()
+    app.button(key="back").click().run()
+    assert body.strip() in [t.value.strip() for t in app.text]
+    assert app.button(key="email-" + event.event_id).disabled
+    generator.assert_called_once_with(event)
+    offline_preview.assert_called_once()
+    renderer.assert_called_once_with(context)
+    _generate(app, event)
+    assert event not in app.session_state["email_previews"]
+    assert not app.code and not app.button(key="email-" + event.event_id).disabled
+
+
+def test_preview_summary_change(sample: Path, offline_preview: Mock,
+                                monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[1].events[0]
+    verified = SummaryResult("Synthetic test fixture", SummarySource.VERIFIED_AI, True)
+    monkeypatch.setattr(summaries, "generate_summary", Mock(return_value=verified))
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    _preview(app, event)
+    assert any("Verified AI summary: Synthetic test fixture" in t.value for t in app.text)
+    app.session_state["alert_summaries"][event] = SummaryResult(
+        "Updated facts", SummarySource.FACTUAL_FALLBACK, False)
+    app.run()
+    assert not app.code and event not in app.session_state["email_previews"]
+    offline_preview.assert_called_once()
+
+
+def test_preview_isolation_and_replacement(sample: Path, offline_preview: Mock) -> None:
+    book = load_workbook(sample)
+    book["Check-ins"].append(["A", date(2026, 1, 8), 4, 9, 7])
+    book.save(sample)
+    book.close()
+    a, b, _ = evaluate(navigation.load_workbook_data(sample))
+    first, later = a.events
+    app = AppTest.from_file(APP).run()
+    app.radio(key="source").set_value("Upload").run()
+    app.file_uploader[0].upload("first.xlsx", sample.read_bytes()).run()
+    for name, data in [("second.xlsx", sample.read_bytes()), ("broken.xlsx", b"invalid")]:
+        _open_alert(app, first)
+        _generate(app, first)
+        _preview(app, first)
+        assert app.code
+        for other in (later, b.events[0]):
+            _open_alert(app, other)
+            _generate(app, other)
+            assert not app.code and not app.button(key="email-" + other.event_id).disabled
+        app.file_uploader[0].upload(name, data).run()
+        assert "email_previews" not in app.session_state
+    assert app.error and offline_preview.call_count == 2
+
+
+def test_preview_failure(sample: Path, offline_preview: Mock) -> None:
+    offline_preview.side_effect = ValueError("private diagnostic")
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    _preview(app, event)
+    assert "Email preview unavailable" in app.error[0].value
+    assert "private diagnostic" not in str(app.main)
+    assert not app.code and not app.session_state["email_previews"]
+    app.run()
+    offline_preview.assert_called_once()
+
+
+@pytest.mark.skipif(not navigation.LOCAL.exists(), reason="Local workbook unavailable")
+@pytest.mark.parametrize(("patient", "day", "images"), [
+    ("P005", 5, ["mood.png", "sleep.png"]),
+    ("P008", 6, ["sleep.png"]),
+    ("P010", 2, ["pain.png", "mood.png", "sleep.png"]),
+])
+def test_official_preview(patient: str, day: int, images: list[str], offline_preview: Mock) -> None:
+    results = evaluate(navigation.load_workbook_data(navigation.LOCAL))
+    result = next(r for r in results if r.patient_id == patient)
+    event = next(e for e in result.events if e.date.day == day)
+    app = AppTest.from_file(APP).run(timeout=15)
+    _open_alert(app, event)
+    _generate(app, event)
+    _preview(app, event)
+    preview = app.session_state["email_previews"][event]
+    assert [name for name, _ in preview.images] == images
+    context = offline_preview.call_args.args[2]
+    assert context == chart_context(result, event)
+    assert all(c.date <= event.date and c.patient_id == patient for c in context.history)
+    if patient == "P008":
+        assert "2026-12-04" in preview.body and "2026-12-06" in preview.body
+        assert "2026-12-05" not in preview.body
+    if patient == "P010":
+        assert context.baseline is None and "fainted" in preview.body
+        assert "baseline" not in preview.body and "threshold" not in preview.body
+
+
+def test_preview_rejects_unmatched_image(sample: Path, offline_preview: Mock) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    compose = offline_preview.side_effect
+
+    def mismatched(*args) -> EmailMessage:
+        message = compose(*args)
+        image = next(p for p in message.walk() if p.get_content_type() == "image/png")
+        image.replace_header("Content-ID", "<other@preview.invalid>")
+        return message
+
+    offline_preview.side_effect = mismatched
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    _preview(app, event)
+    assert "Email preview unavailable" in app.error[0].value
+    assert not app.code and not app.session_state["email_previews"]
+
+
+SMTP = Config(smtp_host="smtp.example.test", smtp_port="587", smtp_username="fixture",
+              smtp_password="synthetic", smtp_security="starttls", smtp_from="a@example.test",
+              test_email_recipient="box@example.test")
+
+
+@pytest.fixture
+def inbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[Mock]:
+    client = Mock()
+    client.send_message.return_value = {}
+    blocked = Mock(side_effect=AssertionError("External access"))
+    monkeypatch.setattr("smtplib.SMTP", Mock(return_value=client))
+    monkeypatch.setattr("smtplib.SMTP_SSL", blocked)
+    monkeypatch.setattr(summaries, "OpenAI", blocked)
+    monkeypatch.setattr(summaries, "load_config", Config)
+    monkeypatch.setattr(mail_ui, "load_config", lambda: SMTP)
+    yield client
+    blocked.assert_not_called()
+
+
+def _prepared(event: AlertEvent) -> AppTest:
+    app = AppTest.from_file(APP, default_timeout=15).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    _preview(app, event)
+    return app
+
+
+def _send(app: AppTest):
+    assert not app.exception
+    return next(b for b in app.button if b.label == "Send test email")
+
+
+def _confirm(app: AppTest) -> None:
+    assert _send(app).disabled
+    app.checkbox[0].check().run()
+    assert not _send(app).disabled
+
+
+def test_confirm_and_persist(sample: Path, inbox: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = evaluate(navigation.load_workbook_data(sample))[0]
+    event, = result.events
+    service = Mock(wraps=delivery.send_event)
+    monkeypatch.setattr(delivery, "send_event", service)
+    app = _prepared(event)
+    assert SMTP.test_email_recipient not in str(app.main)
+    summary = app.session_state["alert_summaries"][event]
+    _confirm(app)
+    app.run()
+    service.assert_not_called()
+    assert not mail_ui.LEDGER_PATH.exists()
+    _send(app).click().run()
+    app.run()
+    assert _send(app).disabled
+    assert service.call_args.args[:4] == (event, summary, chart_context(result, event), SMTP)
+    assert service.call_args.args[2].history[-1] == event.checkin
+    assert inbox.send_message.call_args.kwargs["to_addrs"] == [SMTP.test_email_recipient]
+    _generate(app, event)
+    _preview(app, event)
+    assert _send(app).disabled
+    app.radio(key="source").set_value("Upload").run()
+    app.button(key="nav-Delivery").click().run()
+    assert any("Absent from current" in x.value for x in app.markdown)
+    assert not any(b.label == "Open alert details" for b in app.button)
+    app = AppTest.from_file(APP).run()
+    app.button(key="nav-Delivery").click().run()
+    app.selectbox[0].select("Failed").run()
+    assert app.info
+    app.selectbox[0].select("Sent").run()
+    app.button(key="history-" + event.event_id).click().run()
+    assert _send(app).disabled
+    assert service.call_count == inbox.send_message.call_count == 1
+
+
+@pytest.mark.parametrize("config", [Config(), replace(SMTP, smtp_host="preview.invalid"),
+                                    replace(SMTP, test_email_recipient="test@preview.invalid")])
+def test_preview_only(sample: Path, inbox: Mock, monkeypatch: pytest.MonkeyPatch, config: Config) -> None:
+    monkeypatch.setattr(mail_ui, "load_config", lambda: config)
+    event = evaluate(navigation.load_workbook_data(sample))[1].events[0]
+    app = _prepared(event)
+    assert _send(app).disabled and app.checkbox[0].disabled
+    inbox.send_message.assert_not_called()
+
+
+def test_recipient_change(sample: Path, inbox: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    app = _prepared(event)
+    _confirm(app)
+    monkeypatch.setattr(mail_ui, "load_config",
+                        lambda: replace(SMTP, test_email_recipient="other@example.test"))
+    _send(app).click().run()
+    assert not app.code and _send(app).disabled
+    _preview(app, event)
+    assert _send(app).disabled and not app.checkbox[0].value
+    inbox.send_message.assert_not_called()
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_transport_outcome(sample: Path, inbox: Mock, failed: bool) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    app = _prepared(event)
+    _confirm(app)
+    boundary = inbox.login if failed else inbox.send_message
+    boundary.side_effect = OSError("private diagnostic")
+    _send(app).click().run()
+    app.run()
+    assert "private diagnostic" not in str(app.main)
+    ledger = Ledger(mail_ui.LEDGER_PATH)
+    assert ledger.get(event.event_id).status == ("failed" if failed else "uncertain")
+    assert _send(app).disabled and boundary.call_count == 1
+    if failed:
+        boundary.side_effect = None
+        _confirm(app)
+        _send(app).click().run()
+        assert ledger.get(event.event_id).status == "sent"
+    else:
+        assert app.checkbox[0].disabled
+
+
+@pytest.mark.parametrize("case", ["legacy", "changed", "sending", "pending"])
+def test_history_guards(sample: Path, inbox: Mock, case: str) -> None:
+    result = evaluate(navigation.load_workbook_data(sample))[0]
+    event, = result.events
+    key = event.event_id
+    fp = evidence_fingerprint(event, chart_context(result, event))
+    ledger = Ledger(mail_ui.LEDGER_PATH)
+    ledger.register(key, fp if case != "changed" else "v1:" + "a" * 64)
+    if case == "legacy":
+        with sqlite3.connect(mail_ui.LEDGER_PATH) as db:
+            db.execute("UPDATE deliveries SET evidence_fingerprint=NULL")
+    if case == "sending":
+        ledger.claim(key, fp)
+    app = _prepared(event)
+    assert app.checkbox[0].disabled == (case != "pending")
+    app.button(key="nav-Delivery").click().run()
+    assert not app.exception
+    assert any(b.label == "Open alert details" for b in app.button) == (case in ("pending", "sending"))
+    assert ledger.get(key).status == ("sending" if case == "sending" else "pending")
+    inbox.send_message.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [mail_ui.EvidenceMismatchError,
+                                     mail_ui.UnverifiableEvidenceError, RuntimeError])
+def test_send_error_is_private(sample: Path, inbox: Mock, monkeypatch: pytest.MonkeyPatch,
+                               failure: type[Exception]) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[1].events[0]
+    service = Mock(side_effect=failure("private diagnostic"))
+    monkeypatch.setattr(delivery, "send_event", service)
+    app = _prepared(event)
+    _confirm(app)
+    _send(app).click().run()
+    assert app.error and not app.exception and "private diagnostic" not in str(app.main)
+    app.run()
+    assert _send(app).disabled
+    service.assert_called_once()
+    inbox.send_message.assert_not_called()
+
+
+
+def test_mailpit_exception_is_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    local = replace(SMTP, smtp_host="127.0.0.1", smtp_port="1025", smtp_security="ssl",
+                    smtp_from="fixture@mindstride.invalid",
+                    test_email_recipient="inbox@mindstride.invalid")
+    monkeypatch.setattr(mail_ui, "load_config", lambda: local)
+    assert mail_ui.settings() == local
+    for change in (dict(smtp_host="smtp.example.test"), dict(smtp_port="587"),
+                   dict(smtp_security="starttls"), dict(smtp_security="plain"),
+                   dict(smtp_password=""), dict(smtp_username=""),
+                   dict(test_email_recipient="test@preview.invalid"),
+                   dict(test_email_recipient="external@example.test"),
+                   dict(smtp_from="sender@preview.invalid")):
+        config = replace(local, **change)
+        monkeypatch.setattr(mail_ui, "load_config", lambda: config)
+        assert mail_ui.settings() is None

@@ -12,6 +12,8 @@ from mindstride.engine import chart_context
 from mindstride.models import AlertEvent, Baseline, CheckIn, Dataset, Evaluation, RuleCode, RuleHit
 from .charts import METRICS, OFFSETS, UNITS, activity, combined, number, trend, value_of
 from .navigation import back, go, period
+from .email_preview import email_preview
+from .summary import alert_summary
 
 FILTERS = ("All patients", "With historical alerts", "Without historical alerts", "Latest triggers")
 RULES = {
@@ -391,8 +393,8 @@ def _details(result: Evaluation, event: AlertEvent) -> None:
     elif choice != "Symptoms only":
         _plot(choice, context.history, context.baseline, (event,), True)
         _legend()
-    st.caption("Verified AI summary and source · Awaiting integration")
-    st.caption("Email preview, inline charts and delivery status · Sending disabled")
+    summary = alert_summary(event)
+    email_preview(context, summary)
 
 
 def _numeric_card(hit: RuleHit) -> None:
@@ -441,11 +443,3 @@ def dashboard(data: Dataset, results: tuple[Evaluation, ...]) -> None:
     elif page == "Alert details":
         event = next(e for e in events if e.event_id == st.session_state.event)
         _details(next(r for r in results if r.patient_id == event.patient_id), event)
-    else:
-        st.header("Delivery")
-        with st.container(border=True):
-            st.subheader("Email delivery is disabled")
-            st.write("Email preview and inline evidence charts will be available after integration.")
-            st.button("Send email", disabled=True, icon=":material/mail:")
-        st.subheader("Delivery status and history")
-        st.caption("The dashboard is not connected to the delivery ledger.")
