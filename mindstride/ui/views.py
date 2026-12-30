@@ -12,6 +12,7 @@ from mindstride.engine import chart_context
 from mindstride.models import AlertEvent, Baseline, CheckIn, Dataset, Evaluation, RuleCode, RuleHit
 from .charts import METRICS, OFFSETS, UNITS, activity, combined, number, trend, value_of
 from .navigation import back, go, period
+from .summary import alert_summary
 
 FILTERS = ("All patients", "With historical alerts", "Without historical alerts", "Latest triggers")
 RULES = {
@@ -391,7 +392,7 @@ def _details(result: Evaluation, event: AlertEvent) -> None:
     elif choice != "Symptoms only":
         _plot(choice, context.history, context.baseline, (event,), True)
         _legend()
-    st.caption("Verified AI summary and source · Awaiting integration")
+    alert_summary(event)
     st.caption("Email preview, inline charts and delivery status · Sending disabled")
 
 

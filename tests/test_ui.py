@@ -5,11 +5,14 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from openpyxl import Workbook
+from openai import OpenAIError
+from openpyxl import Workbook, load_workbook
 from streamlit.testing.v1 import AppTest
 
+from mindstride import summaries
+from mindstride.config import Config
 from mindstride.engine import chart_context, evaluate
-from mindstride.models import CheckIn, Dataset, Patient
+from mindstride.models import AlertEvent, CheckIn, Dataset, Patient, SummaryResult, SummarySource
 from mindstride.ui import navigation
 from mindstride.ui.charts import activity, combined, trend
 from mindstride.ui.views import FILTERS, filtered, history_rows, statistics
@@ -253,3 +256,117 @@ def test_history_decimal_and_zero() -> None:
     result, = evaluate(Dataset((Patient("X"),), (visit,)))
     row, = history_rows(result)
     assert (row["Mood"], row["Pain"], row["Sleep"]) == ("Missing", "0 / 10", "7.5 h")
+
+
+def _open_alert(app: AppTest, event: AlertEvent) -> None:
+    app.button(key="nav-Alert center").click().run()
+    app.button(key="events" + event.event_id).click().run()
+    assert not app.exception and any(s.value == "Alert summary" for s in app.subheader)
+
+
+def _generate(app: AppTest, event: AlertEvent) -> None:
+    app.button(key="summary-" + event.event_id).click().run()
+    assert not app.exception
+
+
+def test_explicit_summary_and_regeneration(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    assert [h.code.value for h in event.hits] == ["MOOD", "SLEEP"]
+    verified = SummaryResult("Synthetic verified fixture", SummarySource.VERIFIED_AI, True)
+    fallback = SummaryResult("Synthetic local fixture", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(side_effect=[verified, fallback])
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    app.run()
+    service.assert_not_called()
+    assert app.button(key="summary-" + event.event_id).label == "Generate summary"
+    _generate(app, event)
+    service.assert_called_once_with(event)
+    assert verified.text in [t.value for t in app.text]
+    assert any("Verified AI summary" in m.value for m in app.markdown)
+    app.run()
+    app.button(key="event-patient").click().run()
+    app.button(key="back").click().run()
+    assert verified.text in [t.value for t in app.text]
+    service.assert_called_once_with(event)
+    assert app.button(key="summary-" + event.event_id).label == "Regenerate summary"
+    _generate(app, event)
+    assert service.call_count == 2
+    assert fallback.text in [t.value for t in app.text]
+    assert verified.text not in [t.value for t in app.text]
+    assert not any("Verified AI summary" in m.value for m in app.markdown)
+    assert any("Deterministic factual fallback" in m.value for m in app.markdown)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_summary_backend_fallback(sample: Path, monkeypatch: pytest.MonkeyPatch,
+                                  configured: bool) -> None:
+    settings = Config("synthetic", "fixture") if configured else Config()
+    monkeypatch.setattr(summaries, "load_config", lambda: settings)
+    client = Mock(side_effect=OpenAIError("private diagnostic"))
+    monkeypatch.setattr(summaries, "OpenAI", client)
+    event = evaluate(navigation.load_workbook_data(sample))[1].events[0]
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    client.assert_not_called()
+    _generate(app, event)
+    assert client.call_count == int(configured)
+    assert any("Deterministic factual fallback" in m.value for m in app.markdown)
+    assert any("built locally" in c.value for c in app.caption)
+    assert any("fainted" in t.value and "baseline" not in t.value for t in app.text)
+    assert "private diagnostic" not in str(app.main)
+
+
+def test_summary_isolation(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    book = load_workbook(sample)
+    book["Check-ins"].append(["A", date(2026, 1, 8), 4, 9, 7])
+    book.save(sample)
+    book.close()
+    a, b, _ = evaluate(navigation.load_workbook_data(sample))
+    first, later = a.events
+    result = SummaryResult("First event only", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(return_value=result)
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, first)
+    _generate(app, first)
+    for other in (later, b.events[0]):
+        _open_alert(app, other)
+        assert result.text not in [t.value for t in app.text]
+        assert app.button(key="summary-" + other.event_id).label == "Generate summary"
+    _open_alert(app, first)
+    assert result.text in [t.value for t in app.text]
+    service.assert_called_once_with(first)
+
+
+def test_summary_replacement(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    result = SummaryResult("Previous workbook", SummarySource.FACTUAL_FALLBACK, False)
+    service = Mock(return_value=result)
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    app = AppTest.from_file(APP).run()
+    app.radio(key="source").set_value("Upload").run()
+    app.file_uploader[0].upload("one.xlsx", sample.read_bytes()).run()
+    for name, contents in [("two.xlsx", sample.read_bytes()), ("bad.xlsx", b"invalid")]:
+        _open_alert(app, event)
+        assert result.text not in [t.value for t in app.text]
+        _generate(app, event)
+        assert result.text in [t.value for t in app.text]
+        app.file_uploader[0].upload(name, contents).run()
+        assert "alert_summaries" not in app.session_state
+        assert "summary_request" not in app.session_state
+    assert app.error and service.call_count == 2
+
+
+def test_summary_unavailable(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = Mock(side_effect=RuntimeError("private diagnostic"))
+    monkeypatch.setattr(summaries, "generate_summary", service)
+    event = evaluate(navigation.load_workbook_data(sample))[0].events[0]
+    app = AppTest.from_file(APP).run()
+    _open_alert(app, event)
+    _generate(app, event)
+    assert "Summary unavailable" in app.error[0].value
+    assert "private diagnostic" not in str(app.main)
+    app.run()
+    service.assert_called_once_with(event)
